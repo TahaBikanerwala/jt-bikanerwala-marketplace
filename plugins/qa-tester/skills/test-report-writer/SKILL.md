@@ -31,9 +31,11 @@ Write `test-report.md` from the report template (same no-overwrite rule), and re
 
 A case that failed only on Claude in Chrome and passed on chrome-devtools counts as `Pass` in the counts, and is also listed under Claude in Chrome artifacts.
 
+`locator_drift` never affects the verdict. List it under Page object locators to update, which exists so the team can fix their automation repo; it is not a defect in the app.
+
 The verdict rules use severity whatever the oracle. A defect whose oracle is `convention` says so in its Oracle line, so a reader can see the ticket never stated that behavior. The Coverage by test type table lists every type in `test_types`. Not covered names every type that was not selected for this run.
 
-One sentence of reasoning goes with the verdict. Then run `issuekit:prose-style` over the summary and the defect and discrepancy prose (not the tables). Return the inline summary for the agent to print: verdict line, counts, one line per defect, discrepancy count, the number of Claude in Chrome artifacts that passed on chrome-devtools, test data still in place, report path.
+One sentence of reasoning goes with the verdict. Then run `issuekit:prose-style` over the summary and the defect and discrepancy prose (not the tables). Return the inline summary for the agent to print: verdict line, counts, one line per defect, discrepancy count, the number of Claude in Chrome artifacts that passed on chrome-devtools, the number of page object locators to update, test data still in place, report path.
 
 When the agent re-runs cases after the end-of-run answers, rewrite the same report file and add a short "Re-tested after clarification" section listing what changed.
 

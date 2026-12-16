@@ -11,7 +11,7 @@ Load: query `chrome-devtools` (or `select:` the full names once known) for `new_
 | open a dedicated tab | `__new_page` | keep its page id; `__select_page` to return to it |
 | signed-out or second-user session | `__new_page` with `isolatedContext: "<name>"` | its own cookies and storage. Use it for signed-out deep links, a second role, and two-session conflict cases |
 | navigate, reload, back, forward | `__navigate_page` | `type: url \| back \| forward \| reload`. `type: reload` is a real reload. `handleBeforeUnload: accept \| dismiss` answers the browser's unsaved-changes prompt. It defaults to `accept`, which looks the same as no prompt, so guard cases start with `dismiss` (see the executor's guard rule). The resubmit prompt on reloading a form POST result is browser UI that `__handle_dialog` cannot see; the executor never reloads such a page |
-| read the page | `__take_snapshot` | accessibility tree with element uids; use uids for interactions |
+| read the page | `__take_snapshot` | accessibility tree with element uids; use uids for interactions. `selector` returns only that element's subtree |
 | click | `__click` | by uid from the latest snapshot; re-snapshot after DOM changes |
 | type into one field | `__fill` | |
 | fill several fields | `__fill_form` | |
@@ -75,6 +75,16 @@ Claude in Chrome drives the user's real Chrome through an extension, using scree
 | Timing | the step ran before the page settled, and the failure goes away with a longer wait |
 
 **Not artifacts** (never cross-checked, they are defects as they stand): server 4xx/5xx responses the app made, uncaught exceptions thrown by app code, wrong values or text the app rendered, and failures that also show in the app's own network responses.
+
+## Targeting by page object locator
+
+How to turn a `selector` from the locator map into something you can act on. Both routes return a few lines instead of a whole page tree.
+
+**chrome-devtools.** Call `__take_snapshot` with `selector` (CSS or `::-p-xpath(...)`), then `__click`, `__fill` or `__hover` with the uid it returns, before taking any other snapshot. It returns only the **first** match and errors on none, so the first time you use a selector on a screen, count its visible matches with `__evaluate_script`. When an entry has only `role` and `name`, or the installed version's `__take_snapshot` has no `selector` parameter, take a normal snapshot with `filePath` set to a temporary file outside the evidence folder and grep it for the role and name to get the uid.
+
+**Claude in Chrome.** Run one `javascript_tool` call that finds the visible matches (`document.querySelectorAll`, or `document.evaluate` for XPath), and returns their count and the first one's tag, role, accessible name and disabled state. Never return a field's value from a login form. Then call `find` with that role and name to get a `ref`, and click or fill by `ref`. Never click through JavaScript: `element.click()` ignores overlays and reaches controls a user cannot.
+
+Selectors reach neither iframes nor closed shadow roots. Use the normal page read there, and do not log it as drift.
 
 ## Recording
 
