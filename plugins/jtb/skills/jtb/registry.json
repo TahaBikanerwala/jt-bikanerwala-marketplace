@@ -288,9 +288,9 @@
       "id": "qa-setup",
       "command": "qa-tester:setup",
       "label": "Set up QA environments",
-      "description": "Asks which environments, login method and data rules qa-tester should use, and saves them. No secrets are stored.",
+      "description": "Asks which environments, login method, data rules and page object repo qa-tester should use, and saves them. No secrets are stored.",
       "accepts": ["none"],
-      "intents": ["qa setup", "set up testing", "change the test environment", "configure qa"],
+      "intents": ["qa setup", "set up testing", "change the test environment", "configure qa", "set the page object repo"],
       "args": "Empty.",
       "next": []
     }

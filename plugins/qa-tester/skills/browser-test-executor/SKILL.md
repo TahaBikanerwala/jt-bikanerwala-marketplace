@@ -9,6 +9,27 @@ metadata:
 
 Load `references/browser-providers.md` first; it maps every abstract action below to each provider's tools.
 
+## Targeting elements
+
+Applies to every phase below that drives the page. Input: `locators.path`, the locator map `locator-indexer` built from the team's page objects. It may be absent.
+
+**With a map,** go to the control directly instead of reading the whole page to find it:
+
+1. Grep the map file for the screen and control. Do not load the whole file.
+2. Resolve its `selector` as described in `references/browser-providers.md`, "Targeting by page object locator". Fill a `{placeholder}` with the record's real value first. An entry with only `role` and `name` is looked up by those.
+3. Check what came back before acting: exactly one visible match, with the role the step expects and the label the case names. A page object can be out of date, and acting on the wrong control makes a false result.
+4. When it does not match, matches several or is the wrong control, find the control the usual way (below) and carry on. If you then find it on the same screen, log `locator_drift: { screen, control, selector, source, problem: missing|ambiguous|wrong control, found_as }` once, and use what you found for the rest of the run. If you cannot find it either way, that says nothing about the locator; the case's own expected result decides.
+
+**Without a map, or for a control it lacks,** target by visible label, role and `data-testid` from a snapshot or accessibility tree, never by coordinates when there is another way.
+
+**The map only finds controls. It never replaces looking.** Read the full page, not one control, in these cases:
+- recon, whose purpose is to find controls nobody listed;
+- an `expected` item saying something is absent, or a `must_not_change` item outside the control's own region: a selector with no match does not prove absence;
+- accessibility, UI and layout cases;
+- the first arrival on each screen during execution, for the "look beyond the expected result" check, and after any failure.
+
+A locator miss on its own never fails a case and is never a defect.
+
 ## phase=detect
 
 Input: `browser_provider` and `auth.method` from the policy.
@@ -66,7 +87,7 @@ Run the cases in `order`. **Never pause, never ask.** Input: the plan and the cu
    - `mutates != none` and the environment's `allow_mutations` is false → `Skipped (mutation guard)`.
    - A precondition depends on an earlier case that did not pass, or a record that does not exist → `Blocked (precondition: <which>)`.
 2. **Set up.** Switch role or viewport if needed. Clear console and network buffers (or note the current position) so findings are attributable to this case.
-3. **Drive the steps** using the provider mapping. Prefer accessibility-tree or snapshot targeting by visible label, role and `data-testid` over coordinates. After each navigation or submit, wait for the page to settle (a visible element or text from the expected state; never a fixed sleep longer than 2 seconds). Browser Back, Forward and refresh use the provider's history actions, not the app's own back links, unless the step names the app's link. Refresh is a real reload, never a navigation to the current URL. Before a refresh, check the network log for the request that loaded the current document. If it was a POST (a native form submission), do not reload, because the browser's resubmit prompt is browser UI that neither provider can answer. Mark the case `Not testable (page is a form POST result; reload raises the browser's resubmit prompt)` and log an observation that the page skips redirect-after-submit. Signed-out cases run in an isolated session (see `references/browser-providers.md`), unless the plan marks them `ends_session: true`: then they run in the main session (log out, test, then sign in again per the session-ending rule below). On Claude in Chrome, a case that needs an isolated session or the browser's unsaved-changes prompt runs on chrome-devtools (`cross_check_provider`): open a devtools page, sign in there when the case needs it, run the case, close the page, and return.
+3. **Drive the steps** using the provider mapping, finding each control per "Targeting elements". After each navigation or submit, wait for the page to settle (a visible element or text from the expected state; never a fixed sleep longer than 2 seconds). Browser Back, Forward and refresh use the provider's history actions, not the app's own back links, unless the step names the app's link. Refresh is a real reload, never a navigation to the current URL. Before a refresh, check the network log for the request that loaded the current document. If it was a POST (a native form submission), do not reload, because the browser's resubmit prompt is browser UI that neither provider can answer. Mark the case `Not testable (page is a form POST result; reload raises the browser's resubmit prompt)` and log an observation that the page skips redirect-after-submit. Signed-out cases run in an isolated session (see `references/browser-providers.md`), unless the plan marks them `ends_session: true`: then they run in the main session (log out, test, then sign in again per the session-ending rule below). On Claude in Chrome, a case that needs an isolated session or the browser's unsaved-changes prompt runs on chrome-devtools (`cross_check_provider`): open a devtools page, sign in there when the case needs it, run the case, close the page, and return.
 4. **Create data** only as the plan says, with the planned prefixed names. Append every created record to `data_ledger` immediately with its identifier (name, id from the URL or page) and status `in-place`, so cleanup works even if the run dies. When a case deletes a ledger record, set that entry's status to `deleted by case (<TC-id>)`.
 5. **Assert** each `expected` and `must_not_change` item by reading the page (snapshot text, element state, URL, field value after reload). For data-table cases, run and report each row.
    - **Control state** comes from the accessibility tree (disabled, expanded, checked, selected), never from colour or appearance. Re-snapshot after every input change, because the state you are testing changes with it.
@@ -151,6 +172,7 @@ recon:     { screens: [{ url, title, controls: [{ role, name, state }], text: [.
 results:   [{ id, status, rows?: [...], actual, evidence: [...], console: [...], network: [...], attempts, note }]
 defects:   [{ id: BUG-n, case, title, severity, priority, ac, category, oracle, env, build, role, viewport, browser, preconditions, steps, expected, actual, frequency, evidence, console, network, caveat?, cross_check? }]
 provider_artifacts: [{ case, sign, claude_in_chrome_evidence, devtools_result }]
+locator_drift: [{ screen, control, selector, source, problem: missing|ambiguous|wrong control, found_as }]   # only with a locator map
 data_ledger: [{ ref, kind, identifier, created_in, evidence?, cleanup_action?, status: in-place|deleted by case (<TC-id>)|cleaned|kept (user choice)|left behind, note }]
 missing_capabilities: [...]                   # phase=detect only
 questions: [{ text, unblocks: [...], kind }]

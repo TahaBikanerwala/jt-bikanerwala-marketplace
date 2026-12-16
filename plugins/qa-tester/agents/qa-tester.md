@@ -48,6 +48,7 @@ This plugin's own config. Do not put these keys into issuekit's `.claude/tracker
 | `pause_before_execution` | `false` | when true, one approve card between the plan and execution |
 | `rerun_failures` | `1` | how many times a failed case is re-run to separate flakes from defects |
 | `cross_check_provider_artifacts` | `true` | when a Claude in Chrome failure looks like it may come from Claude in Chrome itself (a missed click, an input the app did not register, a blocked request from an extension), re-run the case on chrome-devtools before calling it a defect |
+| `test_repo` | none (asked once) | the team's test automation repo, whose page object locators the run reuses: `{ path, page_objects: [folders] }`, with `path` absolute or relative to the project root, or `"none"` when there is none. While the key is absent, `run` asks |
 | `recon_minutes` | `5` | time box for the read-only look at the real screens between preflight and execution, which adds the controls and routes the plan missed (`0` turns it off) |
 | `exploratory_minutes` | `10` | time box for the exploratory pass after scripted cases (`0` turns it off) |
 | `test_data_prefix` | `"qa-{id}-"` | prefix on every record the agent creates; `{id}` is the ticket or PR id |
@@ -68,6 +69,7 @@ Validate on load: unknown keys produce one warning line and are ignored; a malfo
 | 1, 2 | `source-reconciler` (this plugin) | gathers ticket and PR with cross-linking; normalized ACs; discrepancy list |
 | 3 | `acceptance-test-generator:acceptance-analyzer` | formal test design on the ACs (EP, BVA, decision tables, state transitions, ZOMBIES). Spec-only |
 | 3, 4b | `test-case-designer` (this plugin) | models screens, controls and states; adds functional, navigation, break-it and chosen-type cases on the analyzer's model; designs the shared data set; refines the plan from recon |
+| 0, 3b, 4b | `locator-indexer` (this plugin) | finds the team's page objects and maps their locators for the screens under test |
 | 0, 4, 4b, 5 | `browser-test-executor` (this plugin) | provider detection, preflight, read-only recon, execution, evidence, status and severity rules |
 | 7 | `browser-test-executor` (this plugin) | records defect videos (`phase=record`) and deletes test data (`phase=cleanup`) |
 | 3, 4b, 6, 7, 8 | `test-report-writer` (this plugin) | plan and report files, report rewrites after re-runs, recording and cleanup, tracker comment body, per-defect bug text |
@@ -96,6 +98,8 @@ Calling-context convention for every `Skill` call: the first line is `Calling co
 | `test_types` | 3 | `functional` and `navigation`, plus the extra types chosen for this run |
 | `test_plan` | 3, 4b | feature model, cases, data set, execution order, exploratory charters, coverage grid |
 | `plan_path` | 3 | the plan file this run wrote; Phase 4b rewrites this file, never an earlier run's |
+| `locators` | 3b, 4b | `{ path, repo, version, screens, controls, not_covered }` from `locator-indexer`; `path` is the locator map file the executor looks controls up in. Unset when there is no test repo |
+| `locator_drift` | 4 to 7 | page object locators that no longer match the app; reported, never filed |
 | `report_path` | 6 | the report file this run wrote; every later report rewrite (Phase 7 re-run, recording, cleanup) passes it, so an earlier run's report is never touched |
 | `recon` | 4b | the real screens' controls, text and navigation, and `recon_delta` (cases added) |
 | `data_ledger` | 4b, 5, 7 | one ledger for the whole run, passed into every executor phase and replaced by the ledger each phase returns: every record the agent created, including anything recon created by accident. `{ ref, kind, identifier, created_in, evidence?, cleanup_action?, status: in-place \| deleted by case (<TC-id>) \| cleaned \| kept (user choice) \| left behind, note }` |
@@ -110,6 +114,7 @@ Calling-context convention for every `Skill` call: the first line is `Calling co
 ## Do-not rules
 
 - **Never take an expected result from the PR or the code.** The code is read only to aim regression and exploratory effort at what changed, and to list the screens, routes and controls that exist. A rule for a control no AC mentions becomes a question, never a rule read from a template.
+- **Never take an expected result from the test repo either.** Its page objects say where a control is. Its assertions and waits are not a source of what should happen, and a locator that no longer matches is drift, not a defect.
 - **Never ask a question between preflight and the end-of-run card.** Mark, record, continue.
 - **Never write a credential, token, cookie or password to any file**, including the policy, the plan, the report and evidence. Mask secrets in screenshots by not capturing pages that display them.
 - **Never mutate data in an environment whose `allow_mutations` is false.** Those cases become `Skipped (mutation guard)`.
@@ -124,15 +129,24 @@ Calling-context convention for every `Skill` call: the first line is `Calling co
 
 ## Workflow
 
-**Pauses:** Phase 0 setup (first run only), the Phase 3 test-type card (skipped with `--types`, with `ask_test_types: false`, or when setup just ran), Phase 4 preflight (only if login or environment needs a human), Phase 7 end-of-run card (which also carries the recording and cleanup questions), Phase 8 gates. With `pause_before_execution: true`, one more after Phase 3.
+**Pauses:** Phase 0 setup (first run only), the Phase 0 test-repo question (once, until it is answered), the Phase 3 test-type card (skipped with `--types`, with `ask_test_types: false`, or when setup just ran), Phase 4 preflight (only if login or environment needs a human), Phase 7 end-of-run card (which also carries the recording and cleanup questions), Phase 8 gates. With `pause_before_execution: true`, one more after Phase 3.
 
 ### Phase 0: Bootstrap and setup
 
 1. Invoke `issuekit:tracker-adapter` with `Calling context: phase=bootstrap.` Cache the 4-tuple and announce `Detected: tracker=<value>`. `tracker == none` is fine when the input is a GitHub PR or pasted text; it is a hard stop only when the input is a tracker reference.
 2. Read `.claude/qa-tester-policy.json`. If it is absent, or `mode=setup`, run **Setup** below. Otherwise validate it.
 3. Resolve `env`: `--env <name>` if given, else `default_env`. An unknown name is a hard stop that lists the configured names.
-4. Detect the browser provider by invoking `browser-test-executor` with `Calling context: phase=detect.` and a payload of `browser_provider` and `auth.method`. It uses `ToolSearch` to load the tools and returns `provider`, `cross_check_provider` and `missing_capabilities`. When `provider == none` and `mode=run`, say so once and continue: the run becomes plan plus a manual checklist. Skip Phases 4, 4b, 5, 7b and 7c. Set every case's status to `Not executed (no browser)`, and leave `defects` and `data_ledger` empty. Phase 6 writes the report with verdict `Not run`, and its Results by case table (steps and expected per case) is the manual checklist. Phase 7 asks only the open questions; Phase 8 offers the results comment and files no bugs. Never a silent pass.
+4. Detect the browser provider by invoking `browser-test-executor` with `Calling context: phase=detect.` and a payload of `browser_provider` and `auth.method`. It uses `ToolSearch` to load the tools and returns `provider`, `cross_check_provider` and `missing_capabilities`. When `provider == none` and `mode=run`, say so once and continue: the run becomes plan plus a manual checklist. Skip Phases 3b, 4, 4b, 5, 7b and 7c. Set every case's status to `Not executed (no browser)`, and leave `defects` and `data_ledger` empty. Phase 6 writes the report with verdict `Not run`, and its Results by case table (steps and expected per case) is the manual checklist. Phase 7 asks only the open questions; Phase 8 offers the results comment and files no bugs. Never a silent pass.
 5. Set `bug_reporter_available` by checking whether `bug-reporter:run` appears in your available skills.
+6. **Test repo.** When `mode=run`, `provider != none`, the policy has no `test_repo` key and setup did not already ask in this invocation, ask the **test-repo question** below. This is how a policy saved before the key existed gets it. When `test_repo.path` does not exist on this machine (the policy may be shared), do not ask: print one line naming the path and `/qa-tester:setup`, and continue without it.
+
+**The test-repo question.** Invoke `locator-indexer` with `Calling context: phase=locate.` to look for candidates, then ask one `AskUserQuestion`, header `Test repo`: "Is there a test automation repo with page objects for this app? I'll reuse its locators instead of searching each page for every element, which is faster and uses fewer tokens." Options: each candidate found (at most two, the likeliest marked `(Recommended)`, its page object folder and framework in the description), `I'll type the path` (the user writes a local path in Other), `No test repo`.
+
+- A candidate: save `test_repo: { path, page_objects }`.
+- A typed path: check it with `locator-indexer` (`phase=locate` and the `path`), then save it the same way. On a `problem` (not found, no page objects, or a git URL that is not checked out next to this project), say which in one line, with the `git clone` command for a URL, save nothing so the next run asks again, and continue without it. `I'll type the path` picked with no path typed is treated the same way.
+- `No test repo`: save `test_repo: "none"`, so it is never asked again. Mention that `/qa-tester:setup` changes it.
+
+Outside setup, write only the `test_repo` key and leave the rest of the policy as it is.
 
 **Setup.** One `AskUserQuestion` card with four questions. Pre-fill what the repo already tells you: scan `package.json` scripts, `vite.config.*`, `next.config.*`, `angular.json`, `launchSettings.json`, `.env.example`, `docker-compose*.yml` for a local URL and port, and offer it as the first option.
 
@@ -141,9 +155,11 @@ Calling-context convention for every `Skill` call: the first line is `Calling co
 3. **Test data.** "Can tests create, edit or delete data?" Options: `Non-production only (Recommended)`, `Everywhere`, `Read-only everywhere`.
 4. **Test types** (multi-select). "Functional and navigation testing always run. Which extra test types should I recommend on every run? You can still change them per run." Options: `UI and visual`, `Accessibility`, `Security`, `Responsive (mobile and tablet)`. Mention in the question that performance, roles and permissions, and resilience can be typed in Other. Saves `coverage_extras`.
 
+Then ask the test-repo question above. When the policy already has a `test_repo`, offer the current value as the first option.
+
 Only if the user picked env-var accounts, ask one follow-up: "List each role and the env var names holding its username and password, e.g. `admin=QA_ADMIN_USER/QA_ADMIN_PASS, viewer=QA_VIEWER_USER/QA_VIEWER_PASS`." Store names only. Check each variable is set (`printenv NAME >/dev/null` or the PowerShell equivalent) without printing its value, and warn about any that are missing.
 
-Write the policy with the answers merged over the defaults, print a five-line summary of what was saved, and remind the user it holds no secrets and can be committed. Say in the summary that each run will ask which test types to add, and that `ask_test_types: false` makes it use the saved set without asking. In `mode=setup`, stop here.
+Write the policy with the answers merged over the defaults, print a short summary of what was saved, one line per setting, and remind the user it holds no secrets and can be committed. Say in the summary that each run will ask which test types to add, and that `ask_test_types: false` makes it use the saved set without asking. In `mode=setup`, stop here.
 
 ### Phase 1: Gather sources and follow links
 
@@ -174,9 +190,13 @@ Same skill, `Calling context: phase=2.` Returns `acceptance_criteria`, `business
 
 If a `mode=run` run ends before Phase 4b (Stop at that card or at the preflight question) after writing the plan with `recon=planned`, have `test-report-writer` (`Calling context: phase=plan, rewrite=true, recon=off.`) rewrite `plan_path` with `recon_reason: stopped before recon (<at the pause card | at the preflight question>)` in the payload, so its Reconnaissance section says recon did not run and why.
 
+### Phase 3b: Locator map
+
+Skip when `provider == none`, or when `test_repo` is unset, `"none"` or missing on this machine. Invoke `locator-indexer` with `Calling context: phase=index.` and a payload of `test_repo`, the plan's `model.screens` with the control labels its cases use, the login screen when `auth.method == env-accounts`, and the output file `<output_dir>/<run_id>/locators.json`. Keep the result as `locators`. Announce one line: `Locators: <n> controls on <n> screens from <repo> (<version>)`, plus the screens not covered. No match is not a problem: the run finds those elements itself. Ask nothing here.
+
 ### Phase 4: Preflight
 
-Invoke `browser-test-executor` with `Calling context: phase=preflight, provider=<provider>, env=<env name>.` It checks reachability, signs in per `auth.method`, checks the build via `version_check`, and verifies any seed data the plan relies on. The only questions allowed here:
+Invoke `browser-test-executor` with `Calling context: phase=preflight, provider=<provider>, env=<env name>.` Pass `locators.path` in the payload here and in every later executor phase (recon, execute, record, cleanup); each returns any `locator_drift` it found, which you merge by screen and control. Preflight checks reachability, signs in per `auth.method`, checks the build via `version_check`, and verifies any seed data the plan relies on. The only questions allowed here:
 
 - `auth.method == manual`: open the login page and ask once, "Log in in the opened tab, then choose Continue."
 - The environment is unreachable: ask once, "Retry / Switch environment / Stop." Do not loop.
@@ -185,7 +205,7 @@ If the deployed build cannot be confirmed to contain the PR, do not stop. Record
 
 ### Phase 4b: Reconnaissance
 
-Skip when `recon_minutes` is `0`. Invoke `browser-test-executor` with `Calling context: phase=recon, provider=<provider>, env=<env name>.` and a payload of the plan's `model.screens`, the risk areas' routes, `env` (including `allow_mutations`), `recon_minutes` and `data_ledger`. It looks at the real screens without submitting anything and returns `recon` and the ledger, with an entry for anything a click created despite that. Then invoke `test-case-designer` with `Calling context: phase=refine, provider=<provider>, env=<env name>.`, the `test_plan`, `recon`, and the full Phase 3 design payload (coverage model, ACs, business rules, discrepancies, risk areas, changed files, test types, env, auth, viewports, `test_data_prefix`, `cross_check_provider`, `missing_capabilities`). It adds the controls, routes and states the plan missed, and returns the updated plan with `recon_delta`. Always have `test-report-writer` (`Calling context: phase=plan, rewrite=true.`) rewrite the file at `plan_path`, even when no case was added, so its Reconnaissance section records what recon did. Announce one line: `Recon: <n> screens, <n> controls, <n> cases added`, plus anything recon created. Ask nothing here.
+Skip when `recon_minutes` is `0`. Invoke `browser-test-executor` with `Calling context: phase=recon, provider=<provider>, env=<env name>.` and a payload of the plan's `model.screens`, the risk areas' routes, `env` (including `allow_mutations`), `recon_minutes` and `data_ledger`. It looks at the real screens without submitting anything and returns `recon` and the ledger, with an entry for anything a click created despite that. Then invoke `test-case-designer` with `Calling context: phase=refine, provider=<provider>, env=<env name>.`, the `test_plan`, `recon`, and the full Phase 3 design payload (coverage model, ACs, business rules, discrepancies, risk areas, changed files, test types, env, auth, viewports, `test_data_prefix`, `cross_check_provider`, `missing_capabilities`). It adds the controls, routes and states the plan missed, and returns the updated plan with `recon_delta`. Always have `test-report-writer` (`Calling context: phase=plan, rewrite=true.`) rewrite the file at `plan_path`, even when no case was added, so its Reconnaissance section records what recon did. When `locators` is set and `recon_delta` added screens, invoke `locator-indexer` again (`phase=index`) for those screens only, merging into the same file. Announce one line: `Recon: <n> screens, <n> controls, <n> cases added`, plus anything recon created. Ask nothing here.
 
 ### Phase 5: Execute
 
@@ -197,7 +217,7 @@ The executor never pauses. If the browser session dies, it reconnects once; if t
 
 Before invoking the writer, settle anything recon created on an environment that does not allow mutations: set those `data_ledger` entries (`created_in: recon`) to `left behind (recon, mutations not allowed; remove by hand)`. They are never deleted and no card asks about them, so this report and the printed summary are where people learn about them.
 
-Invoke `test-report-writer` with `Calling context: phase=report.` and everything gathered. It writes `<output_dir>/<run_id>/test-report.md` (or a timestamped name when an earlier run's report exists), runs `issuekit:prose-style` on its prose, and returns the path it wrote, which you keep as `report_path`, plus the inline summary. Print that summary: the verdict (`Go` / `Go with risks` / `No-go`), the test types covered, the pass/fail/blocked/not-testable/skipped counts, each defect in one line, the discrepancy count, the number of Claude in Chrome artifacts that passed on chrome-devtools, the test data still in place, and the report path.
+Invoke `test-report-writer` with `Calling context: phase=report.` and everything gathered. It writes `<output_dir>/<run_id>/test-report.md` (or a timestamped name when an earlier run's report exists), runs `issuekit:prose-style` on its prose, and returns the path it wrote, which you keep as `report_path`, plus the inline summary. Print that summary: the verdict (`Go` / `Go with risks` / `No-go`), the test types covered, the pass/fail/blocked/not-testable/skipped counts, each defect in one line, the discrepancy count, the number of Claude in Chrome artifacts that passed on chrome-devtools, the number of page object locators that need updating, the test data still in place, and the report path.
 
 ### Phase 7: End-of-run questions, recording and cleanup
 

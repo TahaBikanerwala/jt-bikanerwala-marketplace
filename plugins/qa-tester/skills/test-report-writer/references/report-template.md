@@ -93,6 +93,8 @@ Placeholders are in `<angle brackets>`. Drop any section that would be empty, ex
 
 **Tested:** functional, navigation, <chosen types>
 
+**Locators:** <n> controls from <test repo> (<version>); not covered: <screens> <omit this line when there is no test repo>
+
 | Pass | Fail | Blocked | Not testable | Skipped | Flaky | Not executed | Claude in Chrome artifacts |
 |---|---|---|---|---|---|---|---|
 | <n> | <n> | <n> | <n> | <n> | <n> | <n> | <n> |
@@ -122,6 +124,12 @@ Cases that failed on Claude in Chrome but passed when re-run on chrome-devtools.
 
 | Case | Sign | Claude in Chrome result | chrome-devtools result |
 |---|---|---|---|
+
+## Page object locators to update
+Locators in <test repo> that no longer match the app. Not defects; automated tests that use them will fail.
+
+| Screen | Control | Locator | Source | Problem | Found as |
+|---|---|---|---|---|---|
 
 ## Ticket vs PR discrepancies
 | ID | Class | Ticket says | PR says | What shipped (tested) |
